@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14213d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ASP Prep">
+<title>ASP Exam Prep</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="splash" id="splash"><div><div class="logo">ASP</div><div style="font-weight:800;font-size:20px">ASP Exam Prep</div><div style="opacity:.7;font-size:14px;margin-top:4px">Loading…</div></div></div>
+<div id="bar"></div>
+<main id="app" class="view"></main>
+<nav class="tabs hide" id="tabs">
+  <button data-v="home" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</button>
+  <button data-v="practice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>Practice</button>
+  <button data-v="dash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>My progress</button>
+  <button data-v="me"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Me</button>
+</nav>
+<div id="toast" class="toast hide"></div>
+<div id="sheet" class="sheet hide"></div>
+<script src="config.js"></script>
+<script src="bank.js"></script>
+<script src="api.js"></script>
+<script src="core.js"></script>
+<script>
+const C = CORE, { esc, pct, col, shuffle, score } = C;
+const $ = s => document.querySelector(s);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('aspapp.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('aspapp.' + k, JSON.stringify(v)); } catch (e) {} },
+};
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.remove('hide'); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.add('hide'), 2800); }
+function sheet(html) { const s = $('#sheet'); s.innerHTML = `<div class="in">${html}</div>`; s.classList.remove('hide'); }
+function closeSheet() { $('#sheet').classList.add('hide'); }
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.closest('[data-close]')) closeSheet(); });
+function ask(title, text, okLabel) { return new Promise(res => { sheet(`<h3>${title}</h3><p class="mut" style="margin:0 0 16px">${text}</p><div class="row"><button class="btn" data-close style="flex:1">Cancel</button><button class="btn pri" id="sOk" style="flex:1">${okLabel || 'OK'}</button></div>`); $('#sOk').onclick = () => { closeSheet(); res(true); }; $('#sheet').querySelector('[data-close]').addEventListener('click', () => res(false)); }); }
+
+let B, P = store.get('profile', null), AT = store.get('attempts', []), T = null, view = 'home', online = API.connected;
+const saveAT = () => store.set('attempts', AT);
+const done = m => AT.filter(a => a.mode === m);
+
+function appbar(title, sub) {
+  $('#bar').innerHTML = `<div class="appbar"><div class="logo">ASP</div><div><h1>${esc(title)}</h1><small>${esc(sub || '')}</small></div><div class="sp"></div><span class="pill ${online ? '' : 'off'}" id="net">${!API.connected ? 'Demo mode' : online ? (AT.some(a => !a.sent) ? 'Sending…' : '● Synced') : 'Offline'}</span></div>`;
+}
+function showTabs(on) { $('#tabs').classList.toggle('hide', !on); $('#app').classList.toggle('full', !on); }
+function setTab(v) { view = v; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); window.scrollTo(0, 0); }
+
+/* ===== boot ===== */
+async function boot() {
+  let b = null;
+  if (API.connected) { try { b = await API.get('bank'); store.set('bank', b); online = true; } catch (e) { online = false; } }
+  B = b || store.get('bank', null) || window.SEED_BANK;
+  C.setBank(B);
+  $('#splash').classList.add('hide');
+  if (!P) return welcome();
+  flush(); sync();
+  const cur = store.get('cur', null);
+  if (cur && cur.ids && cur.ids.every(id => C.QI[id])) { T = cur; return quiz(); }
+  home();
+}
+function welcome() {
+  showTabs(false); $('#bar').innerHTML = '';
+  $('#app').innerHTML = `<div style="text-align:center;padding:30px 0 10px"><div class="logo" style="width:84px;height:84px;border-radius:24px;background:var(--or);display:grid;place-items:center;font-weight:900;color:var(--navy);font-size:28px;margin:0 auto 14px">ASP</div><div class="h">Welcome</div><p class="sub">${esc(B.course)}</p></div>
+  <div class="card"><label for="nm" style="margin-top:0">Full name</label><input id="nm" autocomplete="name" placeholder="As on your certificate"><label for="pid">Company or participant ID (optional)</label><input id="pid" placeholder="e.g. NSRP-07"><p class="small mut">Your trainer sees your results under this name.</p><button class="btn pri block" id="go">Start</button></div>`;
+  $('#go').onclick = () => { const n = $('#nm').value.trim().replace(/\s+/g, ' '); if (n.length < 3 || !n.includes(' ')) return toast('Please type your full name (first and last)'); P = { name: n, pid: $('#pid').value.trim() }; store.set('profile', P); sync(); home(); installHint(); };
+}
+async function sync() {
+  if (!API.connected) return;
+  try {
+    const mine = await API.get('mine', { name: P.name, pid: P.pid }); online = true;
+    let added = 0;
+    mine.forEach(m => { if (!AT.some(a => a.id === m.id)) { m.sent = true; m.secs = m.items.reduce((s, i) => s + i.t, 0); AT.push(m); added++; } });
+    if (added) { AT.sort((a, b) => a.date - b.date); saveAT(); }
+    if (view !== 'quiz') rerender();
+  } catch (e) { online = false; }
+}
+async function flush() {
+  if (!API.connected) return;
+  for (const a of AT.filter(x => !x.sent)) {
+    try { await API.post({ action: 'submit', attempt: { id: a.id, name: P.name, pid: P.pid, mode: a.mode, title: a.title, dom: a.dom, secs: a.secs, items: a.items } }); a.sent = true; saveAT(); online = true; }
+    catch (e) { online = false; break; }
+  }
+  const n = $('#net'); if (n && view !== 'quiz') appbarRefresh();
+}
+function appbarRefresh() { const t = { home: 'ASP Exam Prep', practice: 'Practice', dash: 'My progress', me: 'Me', res: 'Results' }[view] || 'ASP Exam Prep'; appbar(t, view === 'home' ? B.course : P ? P.name : ''); }
+function rerender() { ({ home, practice, dash, me }[view] || (() => {}))(); }
+window.addEventListener('online', () => { online = true; flush(); });
+setInterval(() => { if (API.connected && AT.some(a => !a.sent)) flush(); }, 30000);
+
+/* ===== Home ===== */
+function home() {
+  setTab('home'); showTabs(true); appbarRefresh();
+  const pre = done('pre')[0], fin = done('final')[0];
+  const hero = (m, k, n, open, a, alt) => {
+    const r = a ? score(a) : null;
+    return `<button class="hero ${alt ? 'alt' : ''} ${!open && !a ? 'locked' : ''}" data-ex="${m}"><div class="k">${k}</div><div class="v">${a ? r.p + '%' : n + ' questions'}</div><div class="d">${a ? r.c + ' of ' + r.n + ' correct · ' + new Date(a.date).toLocaleDateString() : open ? B.examMinutes + ' minutes · one attempt · results at the end' : '🔒 Your trainer opens it in class'}</div><span class="go">${a ? 'See results' : open ? 'Start exam' : 'Locked'}</span></button>`;
+  };
+  const resume = T && !T.prac ? `<button class="tile" id="resume" style="box-shadow:0 0 0 2px var(--or);margin-bottom:12px"><span class="ic" style="background:var(--or);color:var(--navy)">▶</span><span class="tx"><b>${esc(T.title)}</b><span>${Object.keys(T.ans).length} of ${T.ids.length} answered · tap to continue</span></span></button>` : '';
+  const nq = s => B.questions.filter(q => q.set === s).length;
+  const checks = B.domains.map((d, k) => {
+    const n = B.questions.filter(q => q.set === 'CHECK' && q.d === k).length; if (!n) return '';
+    const a = AT.filter(x => x.mode === 'check' && x.dom === k).slice(-1)[0], ok = B.open.checks;
+    return `<button class="tile ${a ? 'done' : ''} ${!ok ? 'dis' : ''}" data-ck="${k}"><span class="ic" style="background:${a ? C.hex(score(a).p) : 'var(--blue)'}">D${k + 1}</span><span class="tx"><b>${esc(d.t)}</b><span>${n} questions · ${d.w}% of the exam</span></span><span class="end">${a ? score(a).p + '%' : ok ? 'Start' : '🔒'}</span></button>`;
+  }).join('');
+  $('#app').innerHTML = `${resume}<div class="h">Hi ${esc(P.name.split(' ')[0])} 👋</div><p class="sub">Three steps: pre-course exam, a check after each domain, then the final exam.</p>
+  <div class="grid2">${hero('pre', 'Day 1 · Pre-course exam', nq('PRE'), B.open.pre, pre)}${hero('final', 'Day 3 · Final exam', nq('FINAL'), B.open.final, fin, true)}</div>
+  <div class="sec">Domain checks · after each domain</div><div class="list">${checks}</div>`;
+}
+/* ===== Practice ===== */
+function practice() {
+  setTab('practice'); showTabs(true); appbarRefresh();
+  const s = C.stats(AT), weak = C.focusList(s.byT, 2, 5);
+  $('#app').innerHTML = `<div class="h">Practice</div><p class="sub">Instant feedback and explanations. Practice is sent to your trainer too.</p>
+  <div class="list">
+   <button class="tile" data-pr="quick"><span class="ic" style="background:var(--or);color:var(--navy)">10</span><span class="tx"><b>Quick 10</b><span>Random questions, explanation after each one</span></span><span class="end">Start</span></button>
+   <button class="tile" data-pr="weak"><span class="ic" style="background:var(--bad)">!</span><span class="tx"><b>My weak topics</b><span>${weak.length ? 'From: ' + weak.slice(0, 3).map(w => esc(w.t)).join(', ') : 'Answer a few questions first'}</span></span><span class="end">Start</span></button>
+   <button class="tile" data-pr="mock"><span class="ic" style="background:var(--navy)">⏱</span><span class="tx"><b>Timed mock</b><span>25 questions · 38 minutes · exam pace</span></span><span class="end">Start</span></button>
+  </div>
+  <div class="sec">By domain</div><div class="list">${B.domains.map((d, k) => { const v = s.byD[k]; const p = v[1] ? pct(v[0], v[1]) : null; return `<button class="tile" data-dm="${k}"><span class="ic" style="background:${C.hex(p)}">D${k + 1}</span><span class="tx"><b>${esc(d.t)}</b><span>${p == null ? 'Not practised yet' : p + '% from ' + v[1] + ' answers'}</span></span><span class="end">›</span></button>`; }).join('')}</div>
+  <div class="sec">By topic</div><div class="card"><select id="tp" aria-label="Topic">${B.domains.map((d, k) => `<optgroup label="D${k + 1} ${esc(d.t)}">${B.topics.filter(t => t.d === k).map(t => `<option>${esc(t.t)}</option>`).join('')}</optgroup>`).join('')}</select><button class="btn pri block" id="tpGo" style="margin-top:10px">Practise this topic</button></div>`;
+}
+/* ===== Dashboard ===== */
+function dash() {
+  setTab('dash'); showTabs(true); appbarRefresh();
+  $('#app').innerHTML = `<div class="h">My progress</div><p class="sub">Updated after every quiz. Your trainer sees the same analysis.</p>` + C.dashboardHTML(AT, {});
+}
+/* ===== Me ===== */
+function me() {
+  setTab('me'); showTabs(true); appbarRefresh();
+  const unsent = AT.filter(a => !a.sent).length;
+  $('#app').innerHTML = `<div class="h">${esc(P.name)}</div><p class="sub">${esc(P.pid || 'No participant ID')}</p>
+  <div class="card"><div class="row" style="justify-content:space-between"><div><b>Results sent to trainer</b><div class="small mut">${!API.connected ? 'Demo mode: results stay on this phone.' : unsent ? unsent + ' waiting to send (needs internet)' : 'All sent ✓'}</div></div>${API.connected && unsent ? '<button class="btn sm acc" id="send">Send now</button>' : ''}</div></div>
+  <div class="sec">My attempts</div>${AT.length ? '<div class="list">' + AT.slice().reverse().map(a => { const r = score(a); return `<button class="tile" data-res="${a.id}"><span class="ic" style="background:${C.hex(r.p)}">${r.p}</span><span class="tx"><b>${esc(a.title)}</b><span>${new Date(a.date).toLocaleString()} · ${r.c}/${r.n}${a.sent ? ' · ✓ sent' : API.connected ? ' · waiting' : ''}</span></span><span class="end">›</span></button>`; }).join('') + '</div>' : '<div class="card empty">No attempts yet.</div>'}
+  <div class="sec">App</div><div class="list"><button class="tile" id="inst"><span class="ic" style="background:var(--navy)">⤓</span><span class="tx"><b>Add to home screen</b><span>Open it like any app, even without internet</span></span><span class="end">›</span></button>
+  <button class="tile" id="out"><span class="ic" style="background:#8a93a5">⎋</span><span class="tx"><b>Change name on this phone</b><span>Your sent results stay with your trainer</span></span><span class="end">›</span></button></div>`;
+}
+
+/* ===== install ===== */
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; });
+function installHint(force) {
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (standalone) { if (force) toast('The app is already installed'); return; }
+  if (!force && store.get('hinted', false)) return; store.set('hinted', true);
+  if (deferredInstall) { sheet(`<h3>Install ASP Exam Prep</h3><p class="mut">Adds an icon to your home screen. It opens full screen and works without internet.</p><div class="row"><button class="btn" data-close style="flex:1">Later</button><button class="btn pri" id="doInst" style="flex:1">Install</button></div>`); $('#doInst').onclick = async () => { closeSheet(); deferredInstall.prompt(); deferredInstall = null; }; return; }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  sheet(`<h3>Add to home screen</h3><p class="mut" style="margin-top:0">${ios ? 'In Safari tap <b>Share</b> <span style="font-size:18px">⎙</span>, then <b>Add to Home Screen</b>.' : 'Tap the browser menu <b>⋮</b>, then <b>Install app</b> or <b>Add to Home screen</b>.'}</p><button class="btn pri block" data-close>Got it</button>`);
+}
+
+/* ===== events ===== */
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) ({ home, practice, dash, me })[b.dataset.v](); });
+$('#app').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || view === 'quiz') return;
+  if (b.id === 'resume') return quiz();
+  if (b.dataset.ex) {
+    if (T && !T.prac) return quiz();
+    const m = b.dataset.ex, a = done(m)[0]; if (a) return results(a);
+    if (!B.open[m]) return toast('Your trainer opens this exam in class');
+    if (await ask(C.EXAM[m], `${B.questions.filter(q => q.set === (m === 'pre' ? 'PRE' : 'FINAL')).length} questions in ${B.examMinutes} minutes. You can take it once, flag questions and come back to them. Results appear at the end.`, 'Start now')) start(m);
+  }
+  if (b.dataset.ck) { if (!B.open.checks) return toast('Not open yet'); start('check', { dom: +b.dataset.ck }); }
+  if (b.dataset.pr) start(b.dataset.pr);
+  if (b.dataset.dm) start('domain', { dom: +b.dataset.dm });
+  if (b.id === 'tpGo') start('topic', { topic: $('#tp').value });
+  if (b.dataset.tp) start('topic', { topic: b.dataset.tp });
+  if (b.dataset.res) results(AT.find(a => a.id === b.dataset.res));
+  if (b.id === 'send') { await flush(); me(); toast(AT.some(a => !a.sent) ? 'No connection yet: will retry automatically' : 'Sent ✓'); }
+  if (b.id === 'inst') installHint(true);
+  if (b.id === 'out' && await ask('Change name?', 'Use this only if the phone belongs to someone else. Results already sent stay with your trainer.', 'Change')) { P = null; AT = []; saveAT(); store.set('profile', null); welcome(); }
+  if (b.id === 'rvAll') { results(AT.find(a => a.id === b.dataset.id), true); }
+  if (b.id === 'rvWrong') { results(AT.find(a => a.id === b.dataset.id), false); }
+  if (b.id === 'toDash') dash();
+});
+
+/* ===== quiz engine ===== */
+function pool() {
+  const seen = m => AT.some(a => a.mode === m);
+  return B.questions.filter(q => q.set === 'CHECK' || q.set === 'PRACTICE' || (q.set === 'PRE' && seen('pre')) || (q.set === 'FINAL' && seen('final')));
+}
+function start(mode, opt = {}) {
+  if (T && !T.prac) { toast('Finish your ' + T.title + ' first'); return quiz(); }
+  let ids = [], limit = 0, fb = true, title = C.EXAM[mode], dom = null;
+  if (mode === 'pre' || mode === 'final') { ids = shuffle(B.questions.filter(q => q.set === (mode === 'pre' ? 'PRE' : 'FINAL')).map(q => q.id)); limit = B.examMinutes * 60; fb = false; }
+  else if (mode === 'check') { dom = opt.dom; ids = shuffle(B.questions.filter(q => q.set === 'CHECK' && q.d === dom).map(q => q.id)); limit = ids.length * B.checkSecs; fb = false; title = 'Domain check · D' + (dom + 1) + ' ' + B.domains[dom].t; }
+  else if (mode === 'quick') ids = shuffle(pool().map(q => q.id)).slice(0, 10);
+  else if (mode === 'mock') { ids = shuffle(pool().map(q => q.id)).slice(0, 25); limit = Math.round(ids.length * 1.5) * 60; fb = false; }
+  else if (mode === 'domain') { dom = opt.dom; ids = shuffle(pool().filter(q => q.d === dom).map(q => q.id)).slice(0, 15); title = 'Practice · D' + (dom + 1) + ' ' + B.domains[dom].t; }
+  else if (mode === 'topic') { ids = shuffle(pool().filter(q => q.topic === opt.topic).map(q => q.id)).slice(0, 15); title = 'Topic · ' + opt.topic; }
+  else if (mode === 'weak') { const tp = C.focusList(C.stats(AT).byT, 1, 5).map(x => x.t); if (!tp.length) return toast('Answer a few questions first, then this finds your weak topics'); ids = shuffle(pool().filter(q => tp.includes(q.topic)).map(q => q.id)).slice(0, 15); }
+  if (!ids.length) return toast(mode === 'topic' || mode === 'domain' ? 'No practice questions here yet. Some unlock after the pre-course exam.' : 'No questions available yet');
+  const perm = {}; ids.forEach(id => { perm[id] = C.QI[id].ko ? [0, 1, 2, 3] : shuffle([0, 1, 2, 3]); });
+  T = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), mode, title, dom, ids, perm, ans: {}, tim: {}, flag: {}, chk: {}, i: 0, fb, limit, t0: Date.now(), prac: !C.isExam(mode) };
+  quiz();
+}
+const persist = () => { if (T && !T.prac) store.set('cur', T); };
+function leftSecs() { return T.limit - Math.floor((Date.now() - T.t0) / 1000); }
+setInterval(() => {
+  if (!T || view !== 'quiz' || !T.limit) return;
+  const left = leftSecs(), el = $('#tmr'); if (el) { el.textContent = Math.max(0, Math.floor(left / 60)) + ':' + String(Math.max(0, left % 60)).padStart(2, '0'); el.classList.toggle('low', left < 300); }
+  if (left <= 0) { toast('Time is up: answers submitted'); finish(); }
+}, 1000);
+function leaveQ() { if (T && T.qStart) { const id = T.ids[T.i]; T.tim[id] = (T.tim[id] || 0) + Math.min(600, (Date.now() - T.qStart) / 1000); T.qStart = 0; } }
+function quiz() {
+  view = 'quiz'; showTabs(false); T.qStart = Date.now();
+  const id = T.ids[T.i], q = C.QI[id], p = T.perm[id], a = T.ans[id], fb = T.fb && T.chk[id], last = T.i === T.ids.length - 1;
+  const opts = p.map((oi, k) => { let c = a === oi ? 'sel' : ''; if (fb) { if (oi === q.a) c = 'right'; else if (a === oi) c = 'wrong'; } return `<button class="opt ${c}" data-o="${oi}" ${fb ? 'disabled' : ''}><span class="l">${'ABCD'[k]}</span><span>${esc(q.o[oi])}</span></button>`; }).join('');
+  $('#bar').innerHTML = `<div class="qbar"><div class="r1"><button class="btn sm" id="qx" style="background:rgba(255,255,255,.14);color:#fff;min-height:34px" aria-label="Close">✕</button><div class="t">${esc(T.title)}</div>${T.limit ? '<span class="tmr" id="tmr">…</span>' : ''}</div><div class="prog"><i style="width:${pct(T.fb ? T.i + (fb ? 1 : 0) : Object.keys(T.ans).length, T.ids.length)}%"></i></div></div>`;
+  $('#app').innerHTML = `<div class="row" style="justify-content:space-between"><span class="small mut" style="font-weight:700">Question ${T.i + 1} of ${T.ids.length}</span>${!T.fb ? `<button class="btn sm" id="flag" style="${T.flag[id] ? 'background:var(--or)' : ''}">${T.flag[id] ? '★ Flagged' : '☆ Flag'}</button>` : ''}</div>
+  <div style="margin-top:8px"><span class="chip">D${q.d + 1} · ${esc(B.domains[q.d].t)}</span><span class="chip">${esc(q.topic)}</span></div>
+  <div class="stem">${esc(q.q)}</div>${opts}
+  ${fb ? `<div class="exp"><b class="${a === q.a ? 'ok' : 'bad'}">${a === q.a ? 'Correct.' : 'Not quite.'}</b> ${esc(q.e)}<div class="small mut" style="margin-top:4px">Study: ${esc(C.ref(q))}</div></div>` : ''}
+  ${!T.fb ? '<div class="navq">' + T.ids.map((x, k) => `<button data-j="${k}" class="${T.ans[x] != null ? 'a' : ''} ${T.flag[x] ? 'f' : ''} ${k === T.i ? 'c' : ''}" aria-label="Question ${k + 1}">${k + 1}</button>`).join('') + '</div>' : ''}
+  <div class="qfoot"><div class="in">${T.i > 0 && !T.fb ? '<button class="btn" id="prev">‹ Back</button>' : ''}${T.fb && !T.chk[id] ? `<button class="btn pri" id="check" ${a == null ? 'disabled' : ''}>Check answer</button>` : last ? '<button class="btn acc" id="fin">Finish</button>' : '<button class="btn pri" id="next">Next ›</button>'}</div></div>`;
+  window.scrollTo(0, 0); persist();
+  const el = $('#tmr'); if (el) { const left = leftSecs(); el.textContent = Math.max(0, Math.floor(left / 60)) + ':' + String(Math.max(0, left % 60)).padStart(2, '0'); }
+}
+document.addEventListener('click', async e => {
+  if (view !== 'quiz' || !T) return;
+  const b = e.target.closest('button'); if (!b) return;
+  const id = T.ids[T.i];
+  if (b.dataset.o != null && !b.disabled) { T.ans[id] = +b.dataset.o; leaveQ(); quiz(); }
+  else if (b.id === 'next') { leaveQ(); T.i++; quiz(); }
+  else if (b.id === 'prev') { leaveQ(); T.i--; quiz(); }
+  else if (b.dataset.j != null) { leaveQ(); T.i = +b.dataset.j; quiz(); }
+  else if (b.id === 'flag') { T.flag[id] = !T.flag[id]; quiz(); }
+  else if (b.id === 'check') { T.chk[id] = true; leaveQ(); quiz(); }
+  else if (b.id === 'fin') {
+    const un = T.ids.filter(x => T.ans[x] == null).length;
+    if (T.fb || await ask('Finish and submit?', un ? `<b>${un}</b> questions are still unanswered.` : 'All questions answered. You cannot change answers after this.', 'Submit')) finish();
+  }
+  else if (b.id === 'qx') {
+    if (T.prac) { if (Object.keys(T.chk).length && await ask('End practice?', 'Save the questions you checked so far?', 'Save & end')) { T.ids = T.ids.filter(x => T.chk[x]); return finish(); } T = null; return home(); }
+    leaveQ(); persist(); toast('Exam paused: the timer keeps running'); home();
+  }
+});
+function finish() {
+  leaveQ();
+  const a = { id: T.id, mode: T.mode, title: T.title, dom: T.dom, date: Date.now(), secs: Math.round((Date.now() - T.t0) / 1000), sent: false,
+    items: T.ids.map(id => ({ q: id, c: T.ans[id] == null ? -1 : T.ans[id], t: Math.round(T.tim[id] || 0), f: !!T.flag[id] })) };
+  AT.push(a); saveAT(); store.set('cur', null); T = null;
+  results(a);
+  flush().then(() => { const el = $('#sent'); if (el) el.innerHTML = sentLine(a); });
+}
+const sentLine = a => !API.connected ? 'Demo mode · saved on this phone' : a.sent ? '<span class="ok">✓ Sent to your trainer</span>' : 'Saved · will send when online';
+function results(a, all) {
+  view = 'res'; showTabs(true); document.querySelectorAll('#tabs button').forEach(b => b.classList.remove('on')); appbar('Results', P.name); window.scrollTo(0, 0);
+  $('#app').innerHTML = `<div class="h">${esc(a.title)}</div><p class="sub">${new Date(a.date).toLocaleString()} · <span id="sent">${sentLine(a)}</span></p>
+  ${C.attemptHTML(a, !!all, { pre: done('pre')[0] })}
+  <div class="row" style="margin-top:16px"><button class="btn" id="${all ? 'rvWrong' : 'rvAll'}" data-id="${a.id}" style="flex:1">${all ? 'Show wrong only' : 'Show all questions'}</button><button class="btn pri" id="toDash" style="flex:1">My progress</button></div>`;
+}
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+boot();
+</script>
+</body>
+</html>

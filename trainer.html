@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f6f78">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ASP Trainer">
+<title>ASP Prep · Trainer</title>
+<link rel="manifest" href="manifest-trainer.webmanifest">
+<link rel="icon" href="icons/trainer-192.png">
+<link rel="apple-touch-icon" href="icons/trainer-192.png">
+<link rel="stylesheet" href="app.css">
+<style>:root{--navy:#123b40;--navy2:#1f6f78}.appbar .logo{background:var(--or)}</style>
+</head>
+<body>
+<div id="bar"></div>
+<main id="app" class="view"></main>
+<nav class="tabs hide" id="tabs">
+  <button data-v="overview" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Overview</button>
+  <button data-v="exams"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l1 3H8z"/><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 12l2.5 2.5L16 9"/></svg>Group exams</button>
+  <button data-v="students"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.4 0 4 1.6 4.8 4.5"/></svg>Students</button>
+  <button data-v="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.3"/><circle cx="10" cy="17" r="2.3"/></svg>Controls</button>
+</nav>
+<div id="toast" class="toast hide"></div>
+<div id="sheet" class="sheet hide"></div>
+<script src="config.js"></script>
+<script src="bank.js"></script>
+<script src="api.js"></script>
+<script src="core.js"></script>
+<script>
+const C = CORE, { esc, pct, col, score } = C;
+const $ = s => document.querySelector(s);
+const store = { get(k, d) { try { const v = localStorage.getItem('asptr.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('asptr.' + k, JSON.stringify(v)); } catch (e) {} } };
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.remove('hide'); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.add('hide'), 2800); }
+function sheet(html) { const s = $('#sheet'); s.innerHTML = `<div class="in" style="max-height:88vh;overflow:auto">${html}</div>`; s.classList.remove('hide'); }
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.closest('[data-close]')) $('#sheet').classList.add('hide'); });
+
+let PIN = store.get('pin', ''), D = null, view = 'overview', sel = store.get('sel', 'pre'), stuKey = null, stuAtt = null, sortBy = store.get('sort', 'name'), q = '', updated = 0, DEMO = !API.connected;
+const key = a => (a.name.trim() + '|' + (a.pid || '').trim()).toLowerCase();
+const median = a => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
+const avg = a => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null;
+
+/* ===== data ===== */
+async function load(silent) {
+  try {
+    D = DEMO ? demo() : await API.post({ action: 'class', pin: PIN });
+    C.setBank(D); D.attempts.sort((a, b) => a.date - b.date); updated = Date.now();
+    build(); if (!silent || !['student', 'attempt'].includes(view)) render();
+    return true;
+  } catch (e) {
+    if (/pin/i.test(e.message)) { store.set('pin', ''); PIN = ''; login('Wrong PIN'); return false; }
+    if (!D) { login('Cannot reach the server. Check the internet.'); return false; }
+    toast('Could not refresh: ' + e.message); return false;
+  }
+}
+let S = {}; // students
+function build() {
+  S = {};
+  D.attempts.forEach(a => { const k = key(a); (S[k] = S[k] || { k, name: a.name, pid: a.pid, atts: [] }).atts.push(a); });
+  Object.values(S).forEach(s => {
+    s.pre = s.atts.find(a => a.mode === 'pre'); s.fin = s.atts.find(a => a.mode === 'final');
+    s.preP = s.pre ? score(s.pre).p : null; s.finP = s.fin ? score(s.fin).p : null; s.gain = s.preP != null && s.finP != null ? s.finP - s.preP : null;
+    s.checks = new Set(s.atts.filter(a => a.mode === 'check').map(a => a.dom)).size;
+    const st = C.stats(s.atts); s.ready = C.weighted(st.byD); s.byT = st.byT; s.byD = st.byD;
+    s.answers = s.atts.reduce((n, a) => n + a.items.length, 0); s.last = Math.max(...s.atts.map(a => a.date));
+  });
+}
+// group = the attempts for one group exam (first try for pre/final, latest for checks, all for practice)
+function group(id) {
+  const out = [];
+  Object.values(S).forEach(s => {
+    if (id === 'pre' || id === 'final') { const a = s.atts.find(x => x.mode === id); if (a) out.push(a); }
+    else if (id === 'practice') s.atts.filter(x => !C.isExam(x.mode)).forEach(a => out.push(a));
+    else { const d = +id.slice(1); const a = s.atts.filter(x => x.mode === 'check' && x.dom === d).slice(-1)[0]; if (a) out.push(a); }
+  });
+  return out;
+}
+const gName = id => id === 'pre' ? 'Pre-course exam' : id === 'final' ? 'Final exam' : id === 'practice' ? 'All practice' : 'Domain check D' + (+id.slice(1) + 1) + ' · ' + D.domains[+id.slice(1)].t;
+
+/* ===== shell ===== */
+function login(msg) {
+  $('#tabs').classList.add('hide'); $('#bar').innerHTML = '';
+  $('#app').innerHTML = `<div style="text-align:center;padding:36px 0 14px"><img src="icons/trainer-192.png" alt="" width="84" height="84" style="border-radius:22px"><div class="h" style="margin-top:12px">Trainer</div><p class="sub">ASP Exam Prep · class results and analysis</p></div>
+  <div class="card"><label for="pin" style="margin-top:0">Trainer PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="off">${msg ? `<p class="bad small" style="margin:8px 0 0">${esc(msg)}</p>` : ''}<button class="btn pri block" id="go" style="margin-top:14px">Open dashboard</button>${DEMO ? '<p class="small mut" style="margin:10px 0 0">Demo mode (no backend connected yet): any PIN opens a sample class of 14 students.</p>' : ''}</div>`;
+  $('#go').onclick = async () => { PIN = $('#pin').value.trim(); if (!PIN) return; $('#go').disabled = true; $('#go').textContent = 'Loading…'; if (await load()) store.set('pin', PIN); };
+  $('#pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('#go').click(); });
+}
+function appbar(title, sub, back) {
+  $('#bar').innerHTML = `<div class="appbar">${back ? '<button class="ib" id="back" aria-label="Back"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button>' : '<img src="icons/trainer-192.png" alt="" width="34" height="34" style="border-radius:10px">'}<div style="min-width:0"><h1 style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title)}</h1><small>${esc(sub || '')}</small></div><div class="sp"></div>${DEMO ? '<span class="pill">Demo</span>' : ''}<button class="ib" id="refresh" aria-label="Refresh"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></button></div>`;
+}
+function render() { $('#tabs').classList.remove('hide'); ({ overview, exams, students, settings, student: () => student(stuKey) })[view](); }
+function setTab(v) { view = v; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); window.scrollTo(0, 0); }
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t).toLocaleDateString(); };
+const subline = () => `${Object.keys(S).length} students · updated ${ago(updated)}`;
+
+/* ===== Overview ===== */
+function overview() {
+  setTab('overview'); appbar('Class overview', subline());
+  const st = Object.values(S);
+  if (!st.length) { $('#app').innerHTML = '<div class="card empty">No results yet. Ask students to open the app and start the pre-course exam.</div>'; return; }
+  const pres = st.filter(s => s.preP != null).map(s => s.preP), fins = st.filter(s => s.finP != null).map(s => s.finP), gains = st.filter(s => s.gain != null).map(s => s.gain);
+  const all = C.stats(D.attempts.filter(a => C.isExam(a.mode)));
+  const focus = C.focusList(all.byT, 3, 6);
+  const pg = group('pre'), fg = group('final');
+  const ps = C.stats(pg), fs = C.stats(fg);
+  const domRows = [], marks = [];
+  D.domains.forEach((d, k) => { const x = ps.byD[k], y = fs.byD[k], z = all.byD[k]; if (y[1] && x[1]) { domRows.push([`D${k + 1} ${esc(d.t)}`, pct(y[0], y[1]), pct(x[0], x[1]) + ' → ' + pct(y[0], y[1]) + '%']); marks.push(pct(x[0], x[1])); } else if (z[1]) { domRows.push([`D${k + 1} ${esc(d.t)} <span class="small mut">${z[1]} ans.</span>`, pct(z[0], z[1])]); marks.push(null); } });
+  const risk = st.filter(s => s.ready != null && s.ready < 60).sort((a, b) => a.ready - b.ready);
+  $('#app').innerHTML = `<div class="kpis">
+    <div class="kpi"><b>${st.length}</b><span>Students with results</span></div>
+    <div class="kpi"><b>${pres.length ? avg(pres) + '%' : '–'}</b><span>Pre-course average · ${pres.length} took it</span></div>
+    <div class="kpi"><b>${fins.length ? avg(fins) + '%' : '–'}</b><span>Final average · ${fins.length} took it</span></div>
+    <div class="kpi"><b class="${gains.length && avg(gains) >= 0 ? 'ok' : ''}">${gains.length ? (avg(gains) >= 0 ? '+' : '') + avg(gains) : '–'}</b><span>Average gain (points), same students</span></div></div>
+  <div class="sec">Focus your teaching here</div><div class="card">${focus.length ? focus.map((w, i) => `<div class="focus"><span class="n">${i + 1}</span><div class="tx"><b>${esc(w.t)}</b><span class="small mut">D${w.d + 1} ${esc(D.domains[w.d].t)} · ${w.n} class answers in exams</span><div class="small">${esc(C.tref(w.tp))}</div></div><div style="font-weight:900;color:${col(w.p)}">${w.p}%</div></div>`).join('') + '<p class="small mut" style="margin:8px 0 0">Class accuracy in all exams and checks, ranked by gap to 80% × the domain\'s exam weight.</p>' : '<p class="mut" style="margin:0">Not enough answers yet.</p>'}</div>
+  <div class="sec">Class mastery by domain${fg.length ? ' · pre → final' : ''}</div><div class="card">${C.bars(domRows, marks)}${fg.length ? '<p class="small mut" style="margin:8px 0 0">Dark tick = pre-course class average.</p>' : ''}</div>
+  <div class="sec">Needs attention · readiness below 60%</div>${risk.length ? '<div class="list">' + risk.map(s => stuTile(s)).join('') + '</div>' : '<div class="card"><p class="ok" style="margin:0">Nobody below 60%.</p></div>'}
+  <div class="sec">Class topic map (exams and checks)</div>${C.LEG}<div class="card">${C.heat(all.byT)}</div>`;
+}
+const stuTile = s => `<button class="tile" data-stu="${esc(s.k)}"><span class="ic" style="background:${C.hex(s.ready)}">${s.ready == null ? '–' : s.ready}</span><span class="tx"><b>${esc(s.name)}</b><span>${s.pid ? esc(s.pid) + ' · ' : ''}Pre ${s.preP == null ? '–' : s.preP + '%'} · Final ${s.finP == null ? '–' : s.finP + '%'} · Checks ${s.checks}/9</span></span><span class="end">›</span></button>`;
+
+/* ===== Group exam analysis ===== */
+function hist(ps) {
+  const b = Array(10).fill(0); ps.forEach(p => b[Math.min(9, Math.floor(p / 10))]++); const mx = Math.max(1, ...b), W = 600, H = 170, bw = (W - 40) / 10;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Score distribution">${b.map((n, i) => { const h = (H - 44) * n / mx, x = 20 + i * bw; return `<rect x="${x + 4}" y="${H - 26 - h}" width="${bw - 8}" height="${h}" rx="5" fill="${C.hex(i * 10 + 5)}"/>${n ? `<text x="${x + bw / 2}" y="${H - 31 - h}" font-size="13" font-weight="800" text-anchor="middle" fill="#14181f">${n}</text>` : ''}<text x="${x + bw / 2}" y="${H - 8}" font-size="11" text-anchor="middle" fill="#8a93a5">${i * 10}${i === 9 ? '+' : ''}</text>`; }).join('')}<line x1="${20 + 7.5 * bw}" x2="${20 + 7.5 * bw}" y1="10" y2="${H - 26}" stroke="#2e8b57" stroke-dasharray="5 4"/><text x="${20 + 7.5 * bw + 4}" y="20" font-size="11" fill="#2e8b57">75%</text></svg>`;
+}
+function items(G) {
+  // per-question stats with discrimination index (top 27% vs bottom 27% of this group)
+  const sc = G.map(a => ({ a, p: score(a).p })).sort((x, y) => y.p - x.p), k = Math.max(1, Math.round(G.length * .27));
+  const top = new Set(sc.slice(0, k).map(x => x.a.id)), bot = new Set(sc.slice(-k).map(x => x.a.id));
+  const Q = {};
+  G.forEach(a => a.items.forEach(it => { const qq = C.QI[it.q]; if (!qq) return; const s = Q[it.q] = Q[it.q] || { q: qq, n: 0, ok: 0, ch: [0, 0, 0, 0], blank: 0, t: 0, f: 0, tn: 0, tk: 0, bn: 0, bk: 0 }; s.n++; const ok = it.c === qq.a; if (ok) s.ok++; if (it.c >= 0) s.ch[it.c]++; else s.blank++; s.t += it.t || 0; if (it.f) s.f++; if (top.has(a.id)) { s.tn++; if (ok) s.tk++; } if (bot.has(a.id)) { s.bn++; if (ok) s.bk++; } }));
+  return Object.values(Q).map(s => { const p = pct(s.ok, s.n); const wr = [0, 1, 2, 3].filter(i => i !== s.q.a).sort((x, y) => s.ch[y] - s.ch[x])[0]; const di = s.tn && s.bn && G.length >= 6 ? Math.round(100 * (s.tk / s.tn - s.bk / s.bn)) / 100 : null; const tags = []; if (p < 30) tags.push(['r', 'Too hard']); if (s.ch[wr] > s.ok) tags.push(['r', 'Check key / wording']); if (di != null && di < 0) tags.push(['r', 'Negative discrimination']); else if (di != null && di < .15 && p < 90 && p > 10) tags.push(['y', 'Weak discrimination']); if (p >= 95) tags.push(['g', 'Easy']); return Object.assign(s, { p, wr, wrP: pct(s.ch[wr], s.n), di, avgT: Math.round(s.t / s.n), fP: pct(s.f, s.n), tags }); });
+}
+let itemSort = 'p';
+function exams() {
+  setTab('exams'); appbar('Group exam analysis', subline());
+  const opts = [['pre', 'Pre-course'], ['final', 'Final'], ...D.domains.map((d, k) => ['d' + k, 'D' + (k + 1) + ' check']), ['practice', 'Practice']];
+  const G = group(sel);
+  const segH = `<div class="seg" id="seg">${opts.map(o => `<button data-g="${o[0]}" class="${o[0] === sel ? 'on' : ''}">${o[1]}${group(o[0]).length ? ' · ' + group(o[0]).length : ''}</button>`).join('')}</div>`;
+  if (!G.length) { $('#app').innerHTML = segH + `<div class="card empty" style="margin-top:12px">No one has submitted the ${esc(gName(sel))} yet.${sel === 'final' && !D.open.final ? '<br>It is closed: open it from Controls on Day 3.' : ''}</div>`; return; }
+  const ps = G.map(a => score(a).p), st = C.stats(G), it = items(G);
+  const secs = G.map(a => a.secs || a.items.reduce((s, i) => s + (i.t || 0), 0));
+  const tAvg = Math.round(G.reduce((s, a) => s + a.items.reduce((x, i) => x + (i.t || 0), 0), 0) / Math.max(1, G.reduce((s, a) => s + a.items.length, 0)));
+  const focus = C.focusList(st.byT, Math.min(3, G.length), 6);
+  const domRows = D.domains.map((d, k) => st.byD[k][1] ? [`D${k + 1} ${esc(d.t)} <span class="small mut">${d.w}% of exam</span>`, pct(st.byD[k][0], st.byD[k][1])] : null).filter(Boolean);
+  const tpRows = Object.entries(st.byT).sort((x, y) => x[1][0] / x[1][1] - y[1][0] / y[1][1]).map(([t, v]) => [`${esc(t)} <span class="small mut">${v[1]} ans.</span>`, pct(v[0], v[1])]);
+  let gainH = '';
+  if (sel === 'final') {
+    const pairs = Object.values(S).filter(s => s.gain != null).sort((a, b) => b.gain - a.gain);
+    const pre = C.stats(group('pre'));
+    const rows = [], marks = [];
+    D.domains.forEach((d, k) => { const x = pre.byD[k], y = st.byD[k]; if (x[1] && y[1]) { rows.push([`D${k + 1} ${esc(d.t)}`, pct(y[0], y[1]), pct(x[0], x[1]) + ' → ' + pct(y[0], y[1]) + '%']); marks.push(pct(x[0], x[1])); } });
+    gainH = `<div class="sec">Learning gain · pre → final</div><div class="card">${C.bars(rows, marks)}<p class="small mut" style="margin:8px 0 0">Dark tick = pre-course class average for that domain.</p></div>
+    <div class="card"><div class="tblw"><table class="tbl"><tr><th>Student</th><th class="num">Pre</th><th class="num">Final</th><th class="num">Gain</th></tr>${pairs.map(s => `<tr class="click" data-stu="${esc(s.k)}"><td>${esc(s.name)}</td><td class="num">${s.preP}%</td><td class="num" style="color:${col(s.finP)}">${s.finP}%</td><td class="num ${s.gain >= 0 ? 'ok' : 'bad'}">${s.gain >= 0 ? '+' : ''}${s.gain}</td></tr>`).join('')}</table></div></div>`;
+  }
+  const sortedItems = it.slice().sort((a, b) => itemSort === 'p' ? a.p - b.p : itemSort === 'di' ? (a.di == null ? 9 : a.di) - (b.di == null ? 9 : b.di) : itemSort === 't' ? b.avgT - a.avgT : a.q.id < b.q.id ? -1 : 1);
+  const flagged = it.filter(x => x.tags.some(t => t[0] === 'r')).length;
+  $('#app').innerHTML = segH + `<div class="h" style="margin-top:14px">${esc(gName(sel))}</div><p class="sub">${sel === 'pre' || sel === 'final' ? 'First attempt of each student' : sel === 'practice' ? 'All practice sessions' : 'Latest attempt of each student'} · ${G.length} ${sel === 'practice' ? 'sessions' : 'students'}</p>
+  <div class="kpis"><div class="kpi"><b style="color:${col(avg(ps))}">${avg(ps)}%</b><span>Class average</span></div><div class="kpi"><b>${median(ps)}%</b><span>Median</span></div><div class="kpi"><b>${Math.min(...ps)}–${Math.max(...ps)}%</b><span>Lowest – highest</span></div><div class="kpi"><b>${pct(ps.filter(p => p >= 75).length, ps.length)}%</b><span>Scored 75% or more</span></div><div class="kpi"><b>${tAvg} s</b><span>Average time per question</span></div>${C.isExam(sel === 'pre' || sel === 'final' ? sel : 'check') && sel !== 'practice' ? `<div class="kpi"><b>${Math.round(avg(secs) / 60)} min</b><span>Average time used</span></div>` : ''}</div>
+  <div class="sec">Score distribution</div><div class="card">${hist(ps)}</div>
+  <div class="sec">Re-teach first</div><div class="card">${focus.length ? focus.map((w, i) => `<div class="focus"><span class="n">${i + 1}</span><div class="tx"><b>${esc(w.t)}</b><span class="small mut">D${w.d + 1} ${esc(D.domains[w.d].t)} · ${w.n} answers</span><div class="small">${esc(C.tref(w.tp))}</div></div><div style="font-weight:900;color:${col(w.p)}">${w.p}%</div></div>`).join('') : '<p class="mut" style="margin:0">The class is at 80%+ on every topic with enough answers.</p>'}</div>
+  ${gainH}
+  ${domRows.length > 1 ? `<div class="sec">By domain</div><div class="card">${C.bars(domRows)}</div>` : ''}
+  <div class="sec">By topic · weakest first</div><div class="card">${C.bars(tpRows)}</div>
+  <div class="sec">Question analysis · ${it.length} questions${flagged ? ' · <span class="bad">' + flagged + ' to review</span>' : ''}</div>
+  <div class="seg" id="isort" style="margin-bottom:10px">${[['p', 'Hardest first'], ['di', 'Discrimination'], ['t', 'Slowest'], ['id', 'Question no.']].map(o => `<button data-s="${o[0]}" class="${itemSort === o[0] ? 'on' : ''}">${o[1]}</button>`).join('')}</div>
+  <div class="card"><div class="tblw"><table class="tbl"><tr><th>Question</th><th class="num">Correct</th><th class="num">Top wrong</th><th class="num">D</th><th class="num">Time</th></tr>${sortedItems.map(s => `<tr class="click" data-q="${esc(s.q.id)}"><td><b>${esc(s.q.id)}</b> <span class="small mut">${esc(s.q.topic)}</span><div class="small" style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.q.q)}</div>${s.tags.map(t => `<span class="tag ${t[0]}">${t[1]}</span>`).join('')}</td><td class="num" style="color:${col(s.p)}">${s.p}%</td><td class="num">${s.wrP ? 'ABCD'[s.wr] + ' · ' + s.wrP + '%' : '–'}</td><td class="num">${s.di == null ? '–' : s.di.toFixed(2)}</td><td class="num">${s.avgT}s</td></tr>`).join('')}</table></div>
+  <p class="small mut" style="margin:10px 0 0">Letters are as in the Questions sheet (students saw shuffled options). D = discrimination: top 27% minus bottom 27% of the group. Above 0.30 is good; below 0 means stronger students got it wrong more often, so check the key or wording. Tap a question for details.</p></div>
+  <div class="sec">Ranking</div><div class="card"><div class="tblw"><table class="tbl"><tr><th>#</th><th>Student</th><th class="num">Score</th><th class="num">Blank</th><th class="num">Time</th></tr>${G.map(a => ({ a, r: score(a) })).sort((x, y) => y.r.p - x.r.p).map((x, i) => `<tr class="click" data-stu="${esc(key(x.a))}"><td>${i + 1}</td><td>${esc(x.a.name)}${sel === 'practice' ? '<div class="small mut">' + esc(x.a.title) + '</div>' : ''}</td><td class="num" style="color:${col(x.r.p)}">${x.r.p}%</td><td class="num">${x.a.items.filter(t => t.c < 0).length}</td><td class="num">${Math.round((x.a.secs || 0) / 60)} min</td></tr>`).join('')}</table></div></div>`;
+  window._items = it;
+}
+function itemSheet(id) {
+  const s = (window._items || []).find(x => x.q.id === id); if (!s) return; const qq = s.q;
+  sheet(`<div class="row" style="justify-content:space-between"><span class="chip">${esc(qq.id)} · D${qq.d + 1} · ${esc(qq.topic)}</span><button class="btn sm" data-close>Close</button></div><p style="font-weight:700;font-size:17px">${esc(qq.q)}</p>
+  ${qq.o.map((o, i) => { const p = pct(s.ch[i], s.n); return `<div style="margin:0 0 10px"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><span><b>${'ABCD'[i]}.</b> ${esc(o)} ${i === qq.a ? '<span class="tag g">correct</span>' : ''}</span><b class="num">${p}%</b></div><div class="bar"><i style="width:${p}%;background:${i === qq.a ? 'var(--ok)' : 'var(--bad)'}"></i></div></div>`; }).join('')}
+  ${s.blank ? `<p class="small mut">${s.blank} left it blank.</p>` : ''}
+  <div class="kpis" style="margin:10px 0"><div class="kpi"><b>${s.n}</b><span>Answered</span></div><div class="kpi"><b>${s.di == null ? '–' : s.di.toFixed(2)}</b><span>Discrimination</span></div><div class="kpi"><b>${s.avgT} s</b><span>Average time</span></div><div class="kpi"><b>${s.fP}%</b><span>Flagged it</span></div></div>
+  <div class="exp">${esc(qq.e)}<div class="small mut" style="margin-top:4px">${esc(C.ref(qq))}</div></div>
+  ${s.wrP >= 25 ? `<p class="small" style="margin-top:10px"><b>Teaching tip:</b> ${s.wrP}% chose “${esc(qq.o[s.wr])}”. Address that misconception directly when you review this question.</p>` : ''}`);
+}
+
+/* ===== Students ===== */
+function students() {
+  setTab('students'); appbar('Students', subline());
+  const cols = { name: (a, b) => a.name.localeCompare(b.name), pre: (a, b) => (b.preP ?? -1) - (a.preP ?? -1), fin: (a, b) => (b.finP ?? -1) - (a.finP ?? -1), gain: (a, b) => (b.gain ?? -999) - (a.gain ?? -999), ready: (a, b) => (b.ready ?? -1) - (a.ready ?? -1), last: (a, b) => b.last - a.last };
+  const st = Object.values(S).filter(s => !q || (s.name + ' ' + s.pid).toLowerCase().includes(q.toLowerCase())).sort(cols[sortBy]);
+  const th = (k, l, n) => `<th class="${n ? 'num' : ''}" data-sort="${k}" style="cursor:pointer;${sortBy === k ? 'color:var(--navy)' : ''}">${l}${sortBy === k ? ' ▾' : ''}</th>`;
+  $('#app').innerHTML = `<input id="q" placeholder="Search name or company" value="${esc(q)}" style="margin-bottom:12px">
+  <div class="card"><div class="tblw"><table class="tbl"><tr>${th('name', 'Student')}${th('pre', 'Pre', 1)}${th('fin', 'Final', 1)}${th('gain', 'Gain', 1)}<th class="num">Checks</th>${th('ready', 'Ready', 1)}${th('last', 'Active', 1)}</tr>
+  ${st.map(s => `<tr class="click" data-stu="${esc(s.k)}"><td><b>${esc(s.name)}</b>${s.pid ? `<div class="small mut">${esc(s.pid)}</div>` : ''}</td><td class="num" style="color:${col(s.preP)}">${s.preP == null ? '–' : s.preP + '%'}</td><td class="num" style="color:${col(s.finP)}">${s.finP == null ? '–' : s.finP + '%'}</td><td class="num ${s.gain > 0 ? 'ok' : s.gain < 0 ? 'bad' : ''}">${s.gain == null ? '–' : (s.gain >= 0 ? '+' : '') + s.gain}</td><td class="num">${s.checks}/9</td><td class="num" style="color:${col(s.ready)}">${s.ready == null ? '–' : s.ready + '%'}</td><td class="num small mut">${ago(s.last)}</td></tr>`).join('') || '<tr><td colspan="7" class="mut">No students match.</td></tr>'}</table></div>
+  <p class="small mut" style="margin:10px 0 0">Ready = accuracy across all answers, weighted by the exam blueprint. Tap a student for the full analysis.</p></div>`;
+  const inp = $('#q'); inp.oninput = () => { q = inp.value; const pos = inp.selectionStart; students(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); };
+}
+function student(k) {
+  const s = S[k]; if (!s) return students();
+  stuKey = k; view = 'student'; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === 'students')); window.scrollTo(0, 0);
+  appbar(s.name, (s.pid ? s.pid + ' · ' : '') + s.atts.length + ' attempts', true);
+  const sumL = [];
+  if (s.preP != null) sumL.push(`Pre-course <b>${s.preP}%</b>`);
+  if (s.finP != null) sumL.push(`final <b>${s.finP}%</b> (${s.gain >= 0 ? '+' : ''}${s.gain})`);
+  sumL.push(`domain checks <b>${s.checks}/9</b>`);
+  const cls = C.stats(D.attempts.filter(a => C.isExam(a.mode)));
+  const below = D.domains.map((d, kk) => { const me = s.byD[kk], c = cls.byD[kk]; return me[1] >= 3 && c[1] ? [kk, pct(me[0], me[1]) - pct(c[0], c[1])] : null; }).filter(Boolean).sort((a, b) => a[1] - b[1]);
+  const cmp = below.length ? `<p class="small" style="margin:6px 0 0">Compared with the class: ${below.slice(0, 2).filter(x => x[1] < 0).map(x => `<span class="bad">D${x[0] + 1} ${x[1]} pts</span>`).join(' · ') || 'not below class average in any domain'}${below.slice(-1).filter(x => x[1] > 0).map(x => ` · <span class="ok">D${x[0] + 1} +${x[1]} pts</span>`).join('')}</p>` : '';
+  $('#app').innerHTML = `<div class="card"><div style="font-size:15px">${sumL.join(' · ')}</div>${cmp}</div><div style="height:12px"></div>` + C.dashboardHTML(s.atts, { trainer: true }) +
+    `<div class="sec">Attempts · tap to see every answer</div><div class="list">${s.atts.slice().reverse().map(a => { const r = score(a); return `<button class="tile" data-att="${esc(a.id)}"><span class="ic" style="background:${C.hex(r.p)}">${r.p}</span><span class="tx"><b>${esc(a.title)}</b><span>${new Date(a.date).toLocaleString()} · ${r.c}/${r.n} · ${Math.round((a.secs || 0) / 60)} min</span></span><span class="end">›</span></button>`; }).join('')}</div>`;
+}
+function attempt(id) {
+  const s = S[stuKey], a = s && s.atts.find(x => x.id === id); if (!a) return;
+  view = 'attempt'; window.scrollTo(0, 0); appbar(a.title, s.name + ' · ' + new Date(a.date).toLocaleString(), true);
+  $('#app').innerHTML = C.attemptHTML(a, true, { trainer: true, pre: s.pre });
+}
+
+/* ===== Controls ===== */
+function settings() {
+  setTab('settings'); appbar('Controls', DEMO ? 'Demo mode' : 'Changes reach students within seconds');
+  const sw = (k, l, d) => `<div class="switch"><div><b>${l}</b><div class="small mut">${d}</div></div><input type="checkbox" data-open="${k}" ${D.open[k] ? 'checked' : ''} aria-label="${l}"></div>`;
+  $('#app').innerHTML = `<div class="sec" style="margin-top:4px">Exams students can start</div><div class="card">${sw('pre', 'Pre-course exam', 'Day 1 morning · ' + D.questions.filter(x => x.set === 'PRE').length + ' questions · ' + (D.examMinutes || 60) + ' min')}${sw('checks', 'Domain checks', 'After each domain')}${sw('final', 'Final exam', 'Day 3 · ' + D.questions.filter(x => x.set === 'FINAL').length + ' questions · ' + (D.examMinutes || 60) + ' min')}<p class="small mut" style="margin:8px 0 0">Students who already have the app open get the change when they return to the home screen or reopen the app.</p></div>
+  <div class="sec">Live during an exam</div><div class="card"><div class="switch"><div><b>Auto-refresh every 30 seconds</b><div class="small mut">Watch submissions arrive</div></div><input type="checkbox" id="live" ${store.get('live', false) ? 'checked' : ''} aria-label="Auto-refresh"></div></div>
+  <div class="sec">Data</div><div class="list"><button class="tile" id="csv"><span class="ic" style="background:var(--ok)">CSV</span><span class="tx"><b>Export all answers</b><span>One row per answer: open in Excel</span></span><span class="end">›</span></button>
+  <button class="tile" id="csv2"><span class="ic" style="background:var(--blue)">CSV</span><span class="tx"><b>Export student summary</b><span>Pre, final, gain, checks and readiness</span></span><span class="end">›</span></button>
+  <button class="tile" id="logout"><span class="ic" style="background:#8a93a5">⎋</span><span class="tx"><b>Lock trainer app</b><span>Asks for the PIN next time</span></span><span class="end">›</span></button></div>
+  <p class="small mut" style="margin-top:16px">Question bank: ${D.questions.length} questions · ${D.topics.length} topics. Edit them in the Questions and Topics tabs of your Google Sheet.</p>`;
+}
+function download(name, rows) {
+  const csv = '\ufeff' + rows.map(r => r.map(v => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* ===== events ===== */
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) ({ overview, exams, students, settings })[b.dataset.v](); });
+$('#bar').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'back') { if (view === 'attempt') return student(stuKey); return students(); }
+  if (b.id === 'refresh') { b.style.opacity = .4; await load(); toast('Updated'); }
+});
+$('#app').addEventListener('click', async e => {
+  const t = e.target.closest('[data-stu],[data-g],[data-q],[data-s],[data-att],[data-sort],button,input[data-open],#live'); if (!t) return;
+  if (t.dataset.stu) return student(t.dataset.stu);
+  if (t.dataset.g) { sel = t.dataset.g; store.set('sel', sel); return exams(); }
+  if (t.dataset.q) return itemSheet(t.dataset.q);
+  if (t.dataset.s) { itemSort = t.dataset.s; return exams(); }
+  if (t.dataset.att) return attempt(t.dataset.att);
+  if (t.dataset.sort) { sortBy = t.dataset.sort; store.set('sort', sortBy); return students(); }
+  if (t.dataset.open) {
+    const k = t.dataset.open, v = t.checked;
+    if (DEMO) { D.open[k] = v; return toast((v ? 'Opened: ' : 'Closed: ') + k + ' (demo)'); }
+    try { await API.post({ action: 'setOpen', pin: PIN, key: k, value: v }); D.open[k] = v; toast((v ? 'Opened ' : 'Closed ') + ({ pre: 'pre-course exam', checks: 'domain checks', final: 'final exam' })[k]); } catch (err) { t.checked = !v; toast('Not saved: ' + err.message); }
+  }
+  if (t.id === 'live') { store.set('live', t.checked); toast(t.checked ? 'Auto-refresh on' : 'Auto-refresh off'); }
+  if (t.id === 'logout') { store.set('pin', ''); PIN = ''; D = null; login(); }
+  if (t.id === 'csv') { const rows = [['date', 'student', 'participant id', 'attempt', 'mode', 'question id', 'domain', 'topic', 'chosen', 'correct answer', 'is correct', 'seconds', 'flagged']]; D.attempts.forEach(a => a.items.forEach(i => { const qq = C.QI[i.q]; rows.push([new Date(a.date).toISOString(), a.name, a.pid, a.title, a.mode, i.q, qq ? qq.d + 1 : '', qq ? qq.topic : '', i.c >= 0 ? 'ABCD'[i.c] : '', qq ? 'ABCD'[qq.a] : '', qq && i.c === qq.a ? 1 : 0, i.t, i.f ? 1 : 0]); })); download('asp_answers.csv', rows); }
+  if (t.id === 'csv2') { const rows = [['student', 'participant id', 'pre %', 'final %', 'gain', 'checks done', 'readiness %', 'answers', ...D.domains.map((d, k) => 'D' + (k + 1) + ' %')]]; Object.values(S).sort((a, b) => a.name.localeCompare(b.name)).forEach(s => rows.push([s.name, s.pid, s.preP, s.finP, s.gain, s.checks, s.ready, s.answers, ...s.byD.map(v => v[1] ? pct(v[0], v[1]) : '')])); download('asp_students.csv', rows); }
+});
+setInterval(() => { if (D && store.get('live', false) && (view === 'exams' || view === 'overview' || view === 'students')) load(true); }, 30000);
+
+/* ===== demo class (only when no backend is connected) ===== */
+function demo() {
+  const b = JSON.parse(JSON.stringify(window.SEED_BANK)); let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const names = ['Ahmed Hassan', 'Mona Adel', 'Omar Fathy', 'Sara Mahmoud', 'Khaled Ibrahim', 'Nour El-Din Salem', 'Youssef Kamal', 'Heba Mostafa', 'Tarek Saeed', 'Mariam Ali', 'Mohamed Samir', 'Dina Farouk', 'Karim Nabil', 'Aya Hamdy'];
+  const QI = {}; b.questions.forEach(x => { QI[x.id] = x; });
+  const trap = {}; b.questions.forEach(x => { trap[x.id] = [0, 1, 2, 3].filter(i => i !== x.a)[Math.floor(rnd() * 3)]; });
+  const hard = {}; b.questions.forEach(x => { hard[x.id] = (rnd() - .5) * .5 + (x.d === 0 ? .15 : 0); });
+  const day = 864e5, t0 = Date.now() - 2 * day - 6 * 36e5, atts = [];
+  names.forEach((n, si) => {
+    const base = .32 + rnd() * .3, dom = b.domains.map(() => (rnd() - .5) * .25);
+    const take = (mode, ids, when, title, d, lift) => {
+      const items = ids.map(id => { const x = QI[id], p = Math.max(.05, Math.min(.97, base + lift + dom[x.d] - hard[id])); const ok = rnd() < p; const c = rnd() < .03 ? -1 : ok ? x.a : (rnd() < .6 ? trap[id] : [0, 1, 2, 3].filter(i => i !== x.a)[Math.floor(rnd() * 3)]); return { q: id, c, t: Math.round(35 + rnd() * 80 + (x.d === 0 ? 40 : 0)), f: rnd() < .12 }; });
+      atts.push({ id: 'demo' + atts.length, name: n, pid: 'NSRP-' + String(si + 1).padStart(2, '0'), mode, title, dom: d, date: when + rnd() * 9e5, secs: items.reduce((s, i) => s + i.t, 0), items });
+    };
+    take('pre', b.questions.filter(x => x.set === 'PRE').map(x => x.id), t0, 'Pre-course exam', null, 0);
+    [1, 3, 5, 7, 4, 2, 6, 8, 0].forEach((d, j) => { if (si === 13 && j > 4) return; take('check', b.questions.filter(x => x.set === 'CHECK' && x.d === d).map(x => x.id), t0 + (j < 1 ? 5 : j < 5 ? day + j * 2 : 2 * day + j) * 36e5, 'Domain check · D' + (d + 1) + ' ' + b.domains[d].t, d, .12 + j * .02); });
+    if (si % 3 === 0) take('quick', b.questions.filter(x => x.set === 'CHECK').slice(si, si + 10).map(x => x.id), t0 + day, 'Quick 10', null, .15);
+    if (si < 12) take('final', b.questions.filter(x => x.set === 'FINAL').map(x => x.id), t0 + 2 * day + 7 * 36e5, 'Final exam', null, .22 + rnd() * .1);
+  });
+  return Object.assign(b, { course: 'ASP Exam Preparation Workshop (demo class)', open: { pre: true, checks: true, final: true }, attempts: atts });
+}
+
+if (!PIN) login(); else load();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
