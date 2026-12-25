@@ -45,13 +45,13 @@ const avg = a => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) 
 /* ===== data ===== */
 async function load(silent) {
   try {
-    D = DEMO ? demo() : await API.post({ action: 'class', pin: PIN });
+    D = DEMO ? demo() : await API.call('class', { pin: PIN });
     C.setBank(D); D.attempts.sort((a, b) => a.date - b.date); updated = Date.now();
     build(); if (!silent || !['student', 'attempt'].includes(view)) render();
     return true;
   } catch (e) {
     if (/pin/i.test(e.message)) { store.set('pin', ''); PIN = ''; login('Wrong PIN'); return false; }
-    if (!D) { login('Cannot reach the server. Check the internet.'); return false; }
+    if (!D) { login('Could not open the dashboard: ' + e.message); return false; }
     toast('Could not refresh: ' + e.message); return false;
   }
 }
@@ -247,7 +247,7 @@ $('#app').addEventListener('click', async e => {
   if (t.dataset.open) {
     const k = t.dataset.open, v = t.checked;
     if (DEMO) { D.open[k] = v; return toast((v ? 'Opened: ' : 'Closed: ') + k + ' (demo)'); }
-    try { await API.post({ action: 'setOpen', pin: PIN, key: k, value: v }); D.open[k] = v; toast((v ? 'Opened ' : 'Closed ') + ({ pre: 'pre-course exam', checks: 'domain checks', final: 'final exam' })[k]); } catch (err) { t.checked = !v; toast('Not saved: ' + err.message); }
+    try { await API.call('setOpen', { pin: PIN, key: k, value: v }); D.open[k] = v; toast((v ? 'Opened ' : 'Closed ') + ({ pre: 'pre-course exam', checks: 'domain checks', final: 'final exam' })[k]); } catch (err) { t.checked = !v; toast('Not saved: ' + err.message); }
   }
   if (t.id === 'live') { store.set('live', t.checked); toast(t.checked ? 'Auto-refresh on' : 'Auto-refresh off'); }
   if (t.id === 'logout') { store.set('pin', ''); PIN = ''; D = null; login(); }
@@ -260,6 +260,7 @@ setInterval(() => { if (D && store.get('live', false) && (view === 'exams' || vi
 function demo() {
   const b = JSON.parse(JSON.stringify(window.SEED_BANK)); let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const names = ['Ahmed Hassan', 'Mona Adel', 'Omar Fathy', 'Sara Mahmoud', 'Khaled Ibrahim', 'Nour El-Din Salem', 'Youssef Kamal', 'Heba Mostafa', 'Tarek Saeed', 'Mariam Ali', 'Mohamed Samir', 'Dina Farouk', 'Karim Nabil', 'Aya Hamdy'];
+  b.questions.forEach((x, i) => { if (x.a < 0) { x.a = i % 4; x.e = 'Demo question: the real key lives in your Google Sheet.'; } });
   const QI = {}; b.questions.forEach(x => { QI[x.id] = x; });
   const trap = {}; b.questions.forEach(x => { trap[x.id] = [0, 1, 2, 3].filter(i => i !== x.a)[Math.floor(rnd() * 3)]; });
   const hard = {}; b.questions.forEach(x => { hard[x.id] = (rnd() - .5) * .5 + (x.d === 0 ? .15 : 0); });

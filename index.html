@@ -45,6 +45,10 @@ function ask(title, text, okLabel) { return new Promise(res => { sheet(`<h3>${ti
 
 let B, P = store.get('profile', null), AT = store.get('attempts', []), T = null, view = 'home', online = API.connected;
 const saveAT = () => store.set('attempts', AT);
+let resId = null, resAll = false;
+// answer keys for pre/final questions arrive from the server only after the student submits
+function applyKeys(k) { Object.keys(k || {}).forEach(id => { const q = C.QI[id]; if (q) { q.a = k[id][0]; q.e = k[id][1]; } }); }
+function mergeKeys(k) { if (!k) return; const all = Object.assign(store.get('keys', {}), k); store.set('keys', all); applyKeys(k); }
 const done = m => AT.filter(a => a.mode === m);
 
 function appbar(title, sub) {
@@ -56,9 +60,9 @@ function setTab(v) { view = v; document.querySelectorAll('#tabs button').forEach
 /* ===== boot ===== */
 async function boot() {
   let b = null;
-  if (API.connected) { try { b = await API.get('bank'); store.set('bank', b); online = true; } catch (e) { online = false; } }
+  if (API.connected) { try { b = await API.get('bank', P ? { name: P.name, pid: P.pid } : {}); store.set('bank', b); online = true; } catch (e) { online = false; } }
   B = b || store.get('bank', null) || window.SEED_BANK;
-  C.setBank(B);
+  C.setBank(B); applyKeys(store.get('keys', {}));
   $('#splash').classList.add('hide');
   if (!P) return welcome();
   flush(); sync();
@@ -75,7 +79,8 @@ function welcome() {
 async function sync() {
   if (!API.connected) return;
   try {
-    const mine = await API.get('mine', { name: P.name, pid: P.pid }); online = true;
+    const res = await API.get('mine', { name: P.name, pid: P.pid }); online = true;
+    const mine = Array.isArray(res) ? res : res.attempts; if (res.key) mergeKeys(res.key);
     let added = 0;
     mine.forEach(m => { if (!AT.some(a => a.id === m.id)) { m.sent = true; m.secs = m.items.reduce((s, i) => s + i.t, 0); AT.push(m); added++; } });
     if (added) { AT.sort((a, b) => a.date - b.date); saveAT(); }
@@ -85,9 +90,10 @@ async function sync() {
 async function flush() {
   if (!API.connected) return;
   for (const a of AT.filter(x => !x.sent)) {
-    try { await API.post({ action: 'submit', attempt: { id: a.id, name: P.name, pid: P.pid, mode: a.mode, title: a.title, dom: a.dom, secs: a.secs, items: a.items } }); a.sent = true; saveAT(); online = true; }
+    try { const r = await API.call('submit', { attempt: { id: a.id, name: P.name, pid: P.pid, mode: a.mode, title: a.title, dom: a.dom, secs: a.secs, it: a.items.map(i => [i.q, i.c, i.t, i.f ? 1 : 0]) } }); if (r && r.key) mergeKeys(r.key); a.sent = true; saveAT(); online = true; }
     catch (e) { online = false; break; }
   }
+  if (view === 'res' && resId) { const a = AT.find(x => x.id === resId); if (a) results(a, resAll); }
   const n = $('#net'); if (n && view !== 'quiz') appbarRefresh();
 }
 function appbarRefresh() { const t = { home: 'ASP Exam Prep', practice: 'Practice', dash: 'My progress', me: 'Me', res: 'Results' }[view] || 'ASP Exam Prep'; appbar(t, view === 'home' ? B.course : P ? P.name : ''); }
@@ -100,7 +106,8 @@ function home() {
   setTab('home'); showTabs(true); appbarRefresh();
   const pre = done('pre')[0], fin = done('final')[0];
   const hero = (m, k, n, open, a, alt) => {
-    const r = a ? score(a) : null;
+    const r = a ? score(a) : null, pend = a && C.pending(a);
+    if (pend) return `<button class="hero ${alt ? 'alt' : ''}" data-ex="${m}"><div class="k">${k}</div><div class="v">Submitted ✓</div><div class="d">Score appears when it reaches your trainer</div><span class="go">View</span></button>`;
     return `<button class="hero ${alt ? 'alt' : ''} ${!open && !a ? 'locked' : ''}" data-ex="${m}"><div class="k">${k}</div><div class="v">${a ? r.p + '%' : n + ' questions'}</div><div class="d">${a ? r.c + ' of ' + r.n + ' correct · ' + new Date(a.date).toLocaleDateString() : open ? B.examMinutes + ' minutes · one attempt · results at the end' : '🔒 Your trainer opens it in class'}</div><span class="go">${a ? 'See results' : open ? 'Start exam' : 'Locked'}</span></button>`;
   };
   const resume = T && !T.prac ? `<button class="tile" id="resume" style="box-shadow:0 0 0 2px var(--or);margin-bottom:12px"><span class="ic" style="background:var(--or);color:var(--navy)">▶</span><span class="tx"><b>${esc(T.title)}</b><span>${Object.keys(T.ans).length} of ${T.ids.length} answered · tap to continue</span></span></button>` : '';
@@ -137,8 +144,8 @@ function me() {
   setTab('me'); showTabs(true); appbarRefresh();
   const unsent = AT.filter(a => !a.sent).length;
   $('#app').innerHTML = `<div class="h">${esc(P.name)}</div><p class="sub">${esc(P.pid || 'No participant ID')}</p>
-  <div class="card"><div class="row" style="justify-content:space-between"><div><b>Results sent to trainer</b><div class="small mut">${!API.connected ? 'Demo mode: results stay on this phone.' : unsent ? unsent + ' waiting to send (needs internet)' : 'All sent ✓'}</div></div>${API.connected && unsent ? '<button class="btn sm acc" id="send">Send now</button>' : ''}</div></div>
-  <div class="sec">My attempts</div>${AT.length ? '<div class="list">' + AT.slice().reverse().map(a => { const r = score(a); return `<button class="tile" data-res="${a.id}"><span class="ic" style="background:${C.hex(r.p)}">${r.p}</span><span class="tx"><b>${esc(a.title)}</b><span>${new Date(a.date).toLocaleString()} · ${r.c}/${r.n}${a.sent ? ' · ✓ sent' : API.connected ? ' · waiting' : ''}</span></span><span class="end">›</span></button>`; }).join('') + '</div>' : '<div class="card empty">No attempts yet.</div>'}
+  <div class="card"><div class="row" style="justify-content:space-between"><div><b>Results sent to trainer</b><div class="small mut">${!API.connected ? 'Demo mode: results stay on this phone.' : unsent ? unsent + ' waiting to send (needs internet)' : 'All sent ✓'}</div>${API.connected && unsent && API.lastError ? `<div class="small bad" style="margin-top:4px">${esc(API.lastError)}</div>` : ''}</div>${API.connected && unsent ? '<button class="btn sm acc" id="send">Send now</button>' : ''}</div></div>
+  <div class="sec">My attempts</div>${AT.length ? '<div class="list">' + AT.slice().reverse().map(a => { const r = score(a), pd = C.pending(a); return `<button class="tile" data-res="${a.id}"><span class="ic" style="background:${pd ? '#8a93a5' : C.hex(r.p)}">${pd ? '…' : r.p}</span><span class="tx"><b>${esc(a.title)}</b><span>${new Date(a.date).toLocaleString()} · ${pd ? 'score pending' : r.c + '/' + r.n}${a.sent ? ' · ✓ sent' : API.connected ? ' · waiting' : ''}</span></span><span class="end">›</span></button>`; }).join('') + '</div>' : '<div class="card empty">No attempts yet.</div>'}
   <div class="sec">App</div><div class="list"><button class="tile" id="inst"><span class="ic" style="background:var(--navy)">⤓</span><span class="tx"><b>Add to home screen</b><span>Open it like any app, even without internet</span></span><span class="end">›</span></button>
   <button class="tile" id="out"><span class="ic" style="background:#8a93a5">⎋</span><span class="tx"><b>Change name on this phone</b><span>Your sent results stay with your trainer</span></span><span class="end">›</span></button></div>`;
 }
@@ -172,7 +179,8 @@ $('#app').addEventListener('click', async e => {
   if (b.id === 'tpGo') start('topic', { topic: $('#tp').value });
   if (b.dataset.tp) start('topic', { topic: b.dataset.tp });
   if (b.dataset.res) results(AT.find(a => a.id === b.dataset.res));
-  if (b.id === 'send') { await flush(); me(); toast(AT.some(a => !a.sent) ? 'No connection yet: will retry automatically' : 'Sent ✓'); }
+  if (b.id === 'send' && view === 'res') { b.disabled = true; b.textContent = 'Sending…'; await flush(); const a = AT.find(x => x.id === resId); if (a) results(a, resAll); if (AT.some(x => !x.sent)) toast('Not sent yet: ' + (API.lastError || 'no connection')); return; }
+  if (b.id === 'send') { await flush(); me(); toast(AT.some(a => !a.sent) ? 'Not sent yet: ' + (API.lastError || 'no connection') : 'Sent ✓'); }
   if (b.id === 'inst') installHint(true);
   if (b.id === 'out' && await ask('Change name?', 'Use this only if the phone belongs to someone else. Results already sent stay with your trainer.', 'Change')) { P = null; AT = []; saveAT(); store.set('profile', null); welcome(); }
   if (b.id === 'rvAll') { results(AT.find(a => a.id === b.dataset.id), true); }
@@ -183,7 +191,7 @@ $('#app').addEventListener('click', async e => {
 /* ===== quiz engine ===== */
 function pool() {
   const seen = m => AT.some(a => a.mode === m);
-  return B.questions.filter(q => q.set === 'CHECK' || q.set === 'PRACTICE' || (q.set === 'PRE' && seen('pre')) || (q.set === 'FINAL' && seen('final')));
+  return B.questions.filter(q => q.a >= 0).filter(q => q.set === 'CHECK' || q.set === 'PRACTICE' || (q.set === 'PRE' && seen('pre')) || (q.set === 'FINAL' && seen('final')));
 }
 function start(mode, opt = {}) {
   if (T && !T.prac) { toast('Finish your ' + T.title + ' first'); return quiz(); }
@@ -251,6 +259,13 @@ function finish() {
 }
 const sentLine = a => !API.connected ? 'Demo mode · saved on this phone' : a.sent ? '<span class="ok">✓ Sent to your trainer</span>' : 'Saved · will send when online';
 function results(a, all) {
+  resId = a.id; resAll = !!all;
+  if (C.pending(a)) {
+    view = 'res'; showTabs(true); document.querySelectorAll('#tabs button').forEach(b => b.classList.remove('on')); appbar('Results', P.name); window.scrollTo(0, 0);
+    const un = a.items.filter(i => i.c < 0).length;
+    $('#app').innerHTML = `<div class="h">${esc(a.title)}</div><p class="sub">${new Date(a.date).toLocaleString()}</p><div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:40px">✅</div><div style="font-weight:800;font-size:19px;margin:6px 0">Submitted</div><p class="mut" style="margin:0 0 14px">${a.items.length - un} of ${a.items.length} answered. Your answers are saved on this phone. Your score and review appear as soon as they reach your trainer.</p>${API.connected ? `<button class="btn acc" id="send">Send now</button>${API.lastError ? `<p class="small bad" style="margin:12px 0 0">${esc(API.lastError)}</p>` : ''}` : ''}</div>`;
+    return;
+  }
   view = 'res'; showTabs(true); document.querySelectorAll('#tabs button').forEach(b => b.classList.remove('on')); appbar('Results', P.name); window.scrollTo(0, 0);
   $('#app').innerHTML = `<div class="h">${esc(a.title)}</div><p class="sub">${new Date(a.date).toLocaleString()} · <span id="sent">${sentLine(a)}</span></p>
   ${C.attemptHTML(a, !!all, { pre: done('pre')[0] })}

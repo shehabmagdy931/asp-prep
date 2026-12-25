@@ -12,16 +12,17 @@
   function setBank(b) { B = b; QI = {}; TI = {}; b.questions.forEach(q => { QI[q.id] = q; }); b.topics.forEach(t => { TI[t.t] = t; }); }
   const ref = q => { const t = TI[q.topic]; return q.ref || (t ? [t.msp, t.yates, t.ec].filter(Boolean).join(' · ') : ''); };
   const tref = t => t ? [t.msp, t.yates, t.ec].filter(Boolean).join(' · ') : '';
-  function score(a) { let c = 0; a.items.forEach(it => { const q = QI[it.q]; if (q && it.c === q.a) c++; }); return { c, n: a.items.length, p: pct(c, a.items.length) }; }
+  const pending = a => a.items.some(it => QI[it.q] && QI[it.q].a < 0); // answer key not received yet
+  function score(a) { let c = 0; a.items.forEach(it => { const q = QI[it.q]; if (q && q.a >= 0 && it.c === q.a) c++; }); return { c, n: a.items.length, p: pct(c, a.items.length) }; }
   function split(a) {
     const byD = B.domains.map(() => [0, 0]), byT = {};
-    a.items.forEach(it => { const q = QI[it.q]; if (!q) return; const ok = it.c === q.a ? 1 : 0; byD[q.d][0] += ok; byD[q.d][1]++; (byT[q.topic] = byT[q.topic] || [0, 0])[0] += ok; byT[q.topic][1]++; });
+    a.items.forEach(it => { const q = QI[it.q]; if (!q || q.a < 0) return; const ok = it.c === q.a ? 1 : 0; byD[q.d][0] += ok; byD[q.d][1]++; (byT[q.topic] = byT[q.topic] || [0, 0])[0] += ok; byT[q.topic][1]++; });
     return { byD, byT };
   }
   function weighted(byD) { let w = 0, s = 0; byD.forEach((v, k) => { if (v[1]) { w += B.domains[k].w; s += B.domains[k].w * v[0] / v[1]; } }); return w ? Math.round(100 * s / w) : null; }
   function stats(atts) {
     const byQ = {}, byT = {}, byD = B.domains.map(() => [0, 0]);
-    atts.forEach(a => a.items.forEach(it => { const q = QI[it.q]; if (!q || it.c < 0) return; const ok = it.c === q.a ? 1 : 0; (byQ[q.id] = byQ[q.id] || [0, 0])[0] += ok; byQ[q.id][1]++; (byT[q.topic] = byT[q.topic] || [0, 0])[0] += ok; byT[q.topic][1]++; byD[q.d][0] += ok; byD[q.d][1]++; }));
+    atts.forEach(a => a.items.forEach(it => { const q = QI[it.q]; if (!q || q.a < 0 || it.c < 0) return; const ok = it.c === q.a ? 1 : 0; (byQ[q.id] = byQ[q.id] || [0, 0])[0] += ok; byQ[q.id][1]++; (byT[q.topic] = byT[q.topic] || [0, 0])[0] += ok; byT[q.topic][1]++; byD[q.d][0] += ok; byD[q.d][1]++; }));
     return { byQ, byT, byD };
   }
   // topics ranked by what they can add: gap to 80% × domain exam weight
@@ -72,6 +73,7 @@
   /* ---------- student dashboard (same view for student and trainer) ---------- */
   function dashboardHTML(atts, opt) {
     opt = opt || {};
+    atts = atts.filter(a => !pending(a));
     if (!atts.length) return `<div class="card empty">${opt.trainer ? 'No attempts yet.' : 'Take the pre-course exam or any quiz. Your analysis appears here.'}</div>`;
     const s = stats(atts), ready = weighted(s.byD);
     const answered = atts.reduce((n, a) => n + a.items.filter(i => i.c >= 0).length, 0);
@@ -113,5 +115,5 @@
     ${repeat.length ? `<div class="sec">Missed more than once</div><ul class="rv">${repeat.slice(0, 10).map(q => `<li><span class="chip">${esc(q.topic)}</span><p>${esc(q.q)}</p><div class="ok" style="font-weight:700">Correct: ${esc(q.o[q.a])}</div><div class="exp">${esc(q.e)}</div></li>`).join('')}</ul>` : ''}`;
   }
 
-  W.CORE = { setBank, get B() { return B; }, get QI() { return QI; }, get TI() { return TI; }, esc, pct, col, hex, shuffle, EXAM, isExam, ref, tref, score, split, weighted, stats, focusList, bars, ring, trend, heat, LEG, attemptHTML, dashboardHTML };
+  W.CORE = { setBank, pending, get B() { return B; }, get QI() { return QI; }, get TI() { return TI; }, esc, pct, col, hex, shuffle, EXAM, isExam, ref, tref, score, split, weighted, stats, focusList, bars, ring, trend, heat, LEG, attemptHTML, dashboardHTML };
 })(window);

@@ -1,18 +1,25 @@
-/* Talks to the hidden backend. Students and trainer never see it. */
+/* Talks to the hidden backend. Students and trainer never see it.
+   Everything goes over GET: POST to Apps Script is blocked on some networks and browsers. */
 (function (W) {
   const URL_ = () => (W.APP_CONFIG && W.APP_CONFIG.API_URL || '').trim();
-  async function parse(r) { const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Server error'); return j.data; }
+  let lastError = '';
+  async function req(params) {
+    if (!URL_()) throw new Error('offline');
+    const q = new URLSearchParams(params);
+    let r;
+    try { r = await fetch(URL_() + '?' + q.toString(), { redirect: 'follow', cache: 'no-store' }); }
+    catch (e) { lastError = 'No connection to the server (' + (e && e.message || e) + ')'; throw new Error(lastError); }
+    let j;
+    try { j = await r.json(); } catch (e) { lastError = 'Server sent an unexpected reply (HTTP ' + r.status + '). Check the deployment: Who has access = Anyone.'; throw new Error(lastError); }
+    if (!j.ok) { lastError = j.error || 'Server error'; throw new Error(lastError); }
+    lastError = '';
+    return j.data;
+  }
   W.API = {
     get connected() { return !!URL_(); },
-    async get(action, params) {
-      if (!URL_()) throw new Error('offline');
-      const q = new URLSearchParams(Object.assign({ action }, params || {}));
-      return parse(await fetch(URL_() + '?' + q.toString(), { redirect: 'follow' }));
-    },
-    async post(body) {
-      if (!URL_()) throw new Error('offline');
-      // text/plain keeps it a "simple" request (no CORS preflight), which the backend accepts
-      return parse(await fetch(URL_(), { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) }));
-    },
+    get lastError() { return lastError; },
+    get(action, params) { return req(Object.assign({ action }, params || {})); },
+    // payload travels as JSON in the "p" parameter
+    call(action, payload) { return req({ action, p: JSON.stringify(payload || {}) }); },
   };
 })(window);
