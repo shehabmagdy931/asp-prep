@@ -1,5 +1,5 @@
 /* Offline support: the app opens without internet; results are queued and sent later. */
-const CACHE = 'aspapp-v2';
+const CACHE = 'aspapp-v3';
 const FILES = ['./', './index.html', './trainer.html', './app.css', './core.js', './api.js', './bank.js', './config.js', './manifest.webmanifest', './manifest-trainer.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/trainer-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())); });
